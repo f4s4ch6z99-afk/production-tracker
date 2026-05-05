@@ -361,7 +361,7 @@ function LoginScreen() {
         await signInWithEmailAndPassword(auth, email, password);
       }
     } catch (err) {
-      setError((err.message || "Login failed").replace("Firebase: ", ""));
+      setError(err.message.replace("Firebase: ", ""));
     } finally {
       setLoading(false);
     }
@@ -410,6 +410,8 @@ function LoginScreen() {
               <Button className="h-12 w-full" onClick={handleAuth} disabled={loading}>
                 {loading ? "Working..." : mode === "signup" ? "Create account" : "Login"}
               </Button>
+
+              
             </div>
           </div>
         </Card>
@@ -432,6 +434,8 @@ export default function TrackingApp() {
   const [authLoading, setAuthLoading] = useState(true);
   const [dataLoading, setDataLoading] = useState(false);
   const [saveError, setSaveError] = useState("");
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [previewMode, setPreviewMode] = useState(false);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(
@@ -440,7 +444,9 @@ export default function TrackingApp() {
         setUser(currentUser);
         setAuthLoading(false);
       },
-      () => setAuthLoading(false)
+      () => {
+        setAuthLoading(false);
+      }
     );
     return () => unsubscribe();
   }, []);
@@ -450,23 +456,27 @@ export default function TrackingApp() {
   }, []);
 
   useEffect(() => {
+    if (previewMode) return undefined;
     if (!user) return undefined;
 
     setDataLoading(true);
+    setSettingsLoaded(false);
     const settingsRef = doc(db, "users", user.uid, "settings", "main");
-
     getDoc(settingsRef)
       .then((snap) => {
         if (snap.exists() && snap.data().goalDate) {
           setGoalDate(snap.data().goalDate);
         } else {
+          const defaultGoalDate = formatInputDate(new Date(new Date().getFullYear(), 11, 31));
+          setGoalDate(defaultGoalDate);
           setDoc(settingsRef, {
-            goalDate: formatInputDate(new Date(new Date().getFullYear(), 11, 31)),
+            goalDate: defaultGoalDate,
             createdAt: new Date().toISOString(),
           }, { merge: true });
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setSettingsLoaded(true));
 
     const entriesRef = collection(db, "users", user.uid, "entries");
     const unsubscribe = onSnapshot(
@@ -486,9 +496,15 @@ export default function TrackingApp() {
   }, [user]);
 
   useEffect(() => {
-    if (!user) return;
-    setDoc(doc(db, "users", user.uid, "settings", "main"), { goalDate }, { merge: true }).catch(() => {});
-  }, [goalDate, user]);
+    if (previewMode) return;
+    if (!user || !settingsLoaded) return;
+
+    setDoc(
+      doc(db, "users", user.uid, "settings", "main"),
+      { goalDate },
+      { merge: true }
+    ).catch(() => {});
+  }, [goalDate, user, previewMode, settingsLoaded]);
 
   const today = now;
   const greeting = getGreetingByTime(today);
@@ -714,7 +730,6 @@ export default function TrackingApp() {
   const premiumPercent = clampPercent((totals.totalPremium / PREMIUM_GOAL) * 100);
 
   async function onSaveEntry() {
-    if (!user) return;
     setSaveError("");
 
     const premium = Number(form.premium);
@@ -733,13 +748,22 @@ export default function TrackingApp() {
         updatedAt: new Date().toISOString(),
       };
 
-      if (form.id) {
-        await updateDoc(doc(db, "users", user.uid, "entries", form.id), entry);
+      if (previewMode) {
+        if (form.id) {
+          setEntries((current) => current.map((item) => (item.id === form.id ? { ...item, ...entry } : item)));
+        } else {
+          setEntries((current) => [{ id: `demo-${Date.now()}`, ...entry, createdAt: new Date().toISOString() }, ...current]);
+        }
       } else {
-        await addDoc(collection(db, "users", user.uid, "entries"), {
-          ...entry,
-          createdAt: new Date().toISOString(),
-        });
+        if (!user) return;
+        if (form.id) {
+          await updateDoc(doc(db, "users", user.uid, "entries", form.id), entry);
+        } else {
+          await addDoc(collection(db, "users", user.uid, "entries"), {
+            ...entry,
+            createdAt: new Date().toISOString(),
+          });
+        }
       }
 
       setForm({ id: null, date: formatInputDate(new Date()), premium: "", cases: "" });
@@ -755,16 +779,27 @@ export default function TrackingApp() {
   }
 
   async function onDelete(id) {
-    if (!user) return;
-    await deleteDoc(doc(db, "users", user.uid, "entries", id));
+    if (previewMode) {
+      setEntries((current) => current.filter((entry) => entry.id !== id));
+    } else {
+      if (!user) return;
+      await deleteDoc(doc(db, "users", user.uid, "entries", id));
+    }
     if (form.id === id) {
       setForm({ id: null, date: formatInputDate(new Date()), premium: "", cases: "" });
     }
   }
 
   async function handleLogout() {
+    if (previewMode) {
+      setPreviewMode(false);
+      setEntries([]);
+      setPage("dashboard");
+      return;
+    }
     await signOut(auth);
     setEntries([]);
+    setSettingsLoaded(false);
     setPage("dashboard");
   }
 
@@ -774,8 +809,31 @@ export default function TrackingApp() {
     return <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm font-semibold text-slate-500">Loading...</div>;
   }
 
-  if (!user) {
-    return <LoginScreen />;
+  if (!user && !previewMode) {
+    return (
+      <div>
+        <LoginScreen />
+        <div className="fixed bottom-4 left-4 right-4 mx-auto max-w-md">
+          <Button
+            variant="outline"
+            className="w-full bg-white shadow-lg"
+            onClick={() => {
+              const demoEntries = [
+                { id: "demo-1", date: formatInputDate(new Date()), premium: 5000, cases: 2 },
+                { id: "demo-2", date: formatInputDate(new Date(Date.now() - 86400000)), premium: 4200, cases: 2 },
+                { id: "demo-3", date: formatInputDate(new Date(Date.now() - 2 * 86400000)), premium: 6100, cases: 3 },
+                { id: "demo-4", date: formatInputDate(new Date(Date.now() - 3 * 86400000)), premium: 3800, cases: 2 },
+              ];
+              setEntries(demoEntries);
+              setPreviewMode(true);
+              setAuthLoading(false);
+            }}
+          >
+            Preview without login
+          </Button>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -975,7 +1033,6 @@ export default function TrackingApp() {
                         {saveError}
                       </div>
                     ) : null}
-
                     <div className="grid grid-cols-2 gap-3">
                       <Button className="h-12" onClick={onSaveEntry}>{form.id ? "Update" : "Save entry"}</Button>
                       <Button variant="outline" className="h-12" onClick={() => setForm({ id: null, date: formatInputDate(new Date()), premium: "", cases: "" })}>Clear</Button>
